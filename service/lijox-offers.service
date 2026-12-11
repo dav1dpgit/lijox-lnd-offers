@@ -1,0 +1,39 @@
+# lijox-offers.service - the offers helper as a systemd service, in a general form. Put your own values in the
+# places marked <...>: the user the adapter runs as, the helper's folder (three times) and the adapter's folder. The helper reads
+# its settings from the adapter's folder (its .env, its two gRPC libraries, offers.macaroon.hex) and writes only
+# inside its own folder (data/). It has no watchdog line: the helper does not report to systemd.
+# Install: sudo cp -n service/lijox-offers.service /etc/systemd/system/lijox-offers.service
+#          (put your values in the marked places)
+#          sudo systemctl daemon-reload
+#          sudo systemctl enable --now lijox-offers
+[Unit]
+Description=LIJOX offers helper - answers BOLT 12 invoice requests beside the adapter
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=20
+
+[Service]
+Type=simple
+User=<the adapter's user>
+WorkingDirectory=<the helper's folder>
+Environment=OFFERS_ADAPTER_DIR=<the adapter's folder>
+ExecStart=/usr/bin/node <the helper's folder>/helper.js
+Restart=always
+RestartSec=5
+
+LogRateLimitIntervalSec=30
+LogRateLimitBurst=1000
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=<the helper's folder>
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target

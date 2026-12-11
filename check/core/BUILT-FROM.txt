@@ -1,0 +1,2 @@
+the offers core 0.1.2, built by the wallet repository's job `offers` (lij-ldk-branch.yml) from its branch s76-d14-check, commit 35742567 (run 48333856486).
+It is the CHECK's own copy: the running helper uses core/ (0.1.1).

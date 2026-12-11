@@ -1,0 +1,4 @@
+The core in this folder was built by the wallet repository's CI (workflow lij-ldk-branch, job offers, run 48509296580)
+from its commit fbd21264acf778622df93b43ddf138cd6c5b7909 (branch s76-bolt12-async, folder offers-core/, version 0.4.0), and taken
+from its branch offers-pkg (7cd10079). Check the two files against SHA256SUMS before use:
+    cd core && sha256sum -c SHA256SUMS
