@@ -23,9 +23,31 @@ https://github.com/dav1dpgit/lijox-lnd-adapter; the standard is in https://githu
 
 ## State
 
-0.4.1 (2026-12-10). The helper runs as a service on the author's two nodes since 2026-12-09 (a general unit file
+0.4.2 (2026-12-10). The helper runs as a service on the author's two nodes since 2026-12-09 (a general unit file
 is in `service/`). No third-party audit. It needs lijox-adapter 0.150.1 or higher on the box, with `OFFERS_ON=1` in the adapter's `.env`; what
 0.3.0 adds needs lijox-adapter 0.151.0 or higher (beside an older adapter it answers as 0.2.0 did).
+
+0.4.2 (2026-12-10): THE STOCK THAT ASKS CAN EMPTY. Every ask for an invoice takes one of a wallet's 30 entries
+(payment hashes), paid or not, and a closed wallet cannot hand more: a printed code that 30 people scanned and did
+not pay stopped working until its wallet was opened. Now an entry comes back into the stock when it was given out
+7 days ago or more and its wallet never asked the helper about its hash. A wallet asks before it takes any payment,
+so such a hash was never paid and its secret never left the phone. Three rules hold it (`store.js`, `answerer.js`,
+`test/back.test.js`):
+
+- The asking is written into the helper's file and saved before the wallet is answered. A hash its wallet asked
+  about is never given out again.
+- An entry comes back only when it is of the wallet's stock as it stands (a wallet makes its stock again when its
+  channel or its provider's fee figures change), its routes have more than 144 blocks left, and the stock is not
+  full. An entry given out by a helper before 0.4.2 never comes back.
+- What is given out again on a hash asks no less than any earlier invoice on it asked. The wallet takes a payment on
+  a hash only when at least the most any invoice on it asked has arrived; and a payer could otherwise ask for a
+  large invoice, not pay it, pay a small one on the same hash a week on, and hold the payment's secret as a proof
+  for the large one. An entry never given before is always taken first.
+
+What remains: a payer who pays an invoice that ran out a week ago, within the one hour a new invoice on its hash is
+good for. **Never put `data/offers.json` back from an earlier copy:** the askings written since would be gone, and a
+hash that was paid could be given out again. If the file is lost, start with none; each wallet hands its offer and
+a new stock over by itself the next time it opens. Nothing else is changed; no setting is new.
 
 0.4.1 (2026-12-10): when the payee of a held payment is a wallet of this same provider, no message is sent on ANY
 of its routes. 0.4.0 noted the held payment for the payee and still sent "a payment is waiting" on the payee's other

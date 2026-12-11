@@ -19,7 +19,7 @@
 // was done. No key in full, no invoice, no request.
 const fs = require('fs'); const http = require('http'); const path = require('path'); const crypto = require('crypto');
 const rules = require('./answerer.js'); const store = require('./store.js'); const lnd = require('./lnd.js');
-const VERSION = '0.4.1';
+const VERSION = '0.4.2';
 
 function envOf(file) {
   const out = {}; let text = '';
@@ -102,7 +102,15 @@ async function start(E, io) {
 
   const factsFor = async (ask) => {
     const f = await adapter.facts(ask.wallet, ask.facts.amount_msat);
-    if (now() - lastPrune > 600) { lastPrune = now(); if (store.prune(state, f.height, now())) save(); }
+    if (now() - lastPrune > 600) {
+      lastPrune = now();
+      // 0.4.2 (D21, store.js): entries given a week ago whose wallet never asked about their hash come back into
+      // the stock — looked at here, before this ask is answered, every 10 minutes at most
+      const back = store.giveBack(state, f.height, now());
+      const gone = store.prune(state, f.height, now());
+      if (gone || Object.keys(back).length) save();
+      for (const k of Object.keys(back)) say(short(k) + ' · ' + back[k] + ' of its payment hashes, given out 7 days ago or more and never asked about by the wallet, ' + (back[k] === 1 ? 'is' : 'are') + ' back in its stock · ' + store.freeCount(state, k) + ' free entries');
+    }
     const facts = { now: now(), height: f.height, self: f.self, room: f.room, seed: crypto.randomBytes(32).toString('hex'), route_seed: crypto.randomBytes(32).toString('hex'),
       jit_offered: f.jit === true && typeof core.payment_route_for_promise === 'function',
       active: f.active };   // 0.4.0: is the wallet's channel active now (null: the adapter does not say)
@@ -320,7 +328,15 @@ async function start(E, io) {
       save(); say(short(b.wallet) + ' · its static invoice kept · good until ' + new Date(r.until * 1000).toISOString().slice(0, 10) + ' · ' + r.path_keys + ' path key(s)');
       return Object.assign({ ok: true }, r);
     }),   // 0.2.0: `codes` — this helper answers a wallet's codes for an amount and a memo (step2a-r6.md); a wallet reads it before it shows one   // 0.1.2: the offer's text and the next entry number, for a restored wallet
-    'GET /offer/issued': async (b) => ({ ok: true, issued: /^[0-9a-f]{64}$/.test(String(b.hash || '')) ? store.issuedFor(state, b.wallet, b.hash) : store.issuedSince(state, b.wallet, b.since) }),   // 0.1.2: by a payment hash (the wallet checks the amount before it takes a payment)
+    // 0.1.2: by a payment hash (the wallet checks the amount before it takes a payment)
+    // 0.4.2 (D21, store.js): THE WALLET ASKED ABOUT THIS HASH — written into the entry and saved BEFORE the wallet
+    // is answered; a hash its wallet asked about is never given out (again). When the file cannot be written the
+    // wallet gets no answer, asks again, and takes nothing meanwhile.
+    'GET /offer/issued': (b) => inTurn(async () => {
+      const byHash = /^[0-9a-f]{64}$/.test(String(b.hash || ''));
+      if (byHash && store.noteAsked(state, b.wallet, b.hash, now())) save();
+      return { ok: true, issued: byHash ? store.issuedFor(state, b.wallet, b.hash) : store.issuedSince(state, b.wallet, b.since) };
+    }),
     'POST /offer/drop': (b) => inTurn(async () => { const dropped = store.dropOffer(state, b.wallet); if (dropped) { save(); say(short(b.wallet) + ' · its offer ended'); } return { ok: true, dropped }; }),
     // a payer at this same provider: its request inside its Lightning connection, the invoice back the same way
     'POST /offer/invoice': (b) => inTurn(async () => {

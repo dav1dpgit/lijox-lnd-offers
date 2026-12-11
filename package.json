@@ -1,10 +1,10 @@
 {
   "name": "lijox-offers",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "private": true,
   "description": "The LIJOX offers helper: answers BOLT 12 invoice requests for LiJ wallets on a provider's box, beside lijox-adapter.",
   "main": "helper.js",
   "scripts": {
-    "test": "node test/answerer.test.js && node test/helper.test.js && node test/async.test.js"
+    "test": "node test/answerer.test.js && node test/helper.test.js && node test/async.test.js && node test/back.test.js"
   }
 }

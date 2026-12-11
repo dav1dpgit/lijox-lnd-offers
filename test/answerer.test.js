@@ -33,7 +33,7 @@ console.log('b · the same request again (a payer sends one ask several times)')
 d = rules.decide(core, s, rules.look(core, s, message(F.requests.small)), facts({ now: NOW + 2 }));
 check(d.action === 'send' && d.kind === 'same invoice' && d.payment_hash === hash(0) && w.entries[1].state === 'free' && w.issued.length === 1 && w.answered[a.facts.id].invoice === firstInvoice, 'b1 the same invoice goes out again; no entry is taken, nothing new is listed', d);
 d = rules.decide(core, s, rules.look(core, s, message(F.requests.small)), facts({ now: NOW + 3601 }));
-check(d.kind === 'invoice' && d.payment_hash === hash(1), 'b2 after the invoice\'s hour the same request gets a NEW invoice on the next entry (the first is never given again)', d);
+check(d.kind === 'invoice' && d.payment_hash === hash(1), 'b2 after the invoice\'s hour the same request gets a NEW invoice on the next entry (the first is not given again: 0.4.2 gives an entry back only after 7 days)', d);
 
 console.log('c · another payer, another amount');
 s = fresh();

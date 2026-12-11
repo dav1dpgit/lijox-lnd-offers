@@ -73,7 +73,7 @@ const entry = (n) => ({ hash: require('crypto').createHash('sha256').update('ent
 
   console.log('a · start, the adapter\'s calls, registering');
   let r = await call('GET', '/health');
-  check(h.port !== 8792 && r.code === 200 && r.j.ok && r.j.version === '0.4.1' && r.j.core === '0.4.0' && r.j.wallets === 0 && (fs.statSync(path.join(dataDir, 'secret')).mode & 0o777) === 0o600, 'a1 the helper is up; its secret file was made with mode 600', r.j);
+  check(h.port !== 8792 && r.code === 200 && r.j.ok && r.j.version === '0.4.2' && r.j.core === '0.4.0' && r.j.wallets === 0 && (fs.statSync(path.join(dataDir, 'secret')).mode & 0o777) === 0o600, 'a1 the helper is up; its secret file was made with mode 600', r.j);
   check((await call('GET', '/health', null, 'wrong')).code === 401 && (await call('POST', '/offer/put', { wallet: WALLET }, '')).code === 401, 'a2 a call without the secret is refused');
   r = await call('POST', '/offer/put', { wallet: WALLET, offer: F.offer, secret: F.offer_secret, entries: [entry(0), entry(1), entry(2)] });
   check(r.code === 200 && r.j.ok && r.j.free === 3 && r.j.added === 3, 'a3 a wallet\'s offer and three entries are registered', r.j);

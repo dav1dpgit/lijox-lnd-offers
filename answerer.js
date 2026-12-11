@@ -55,8 +55,15 @@ function look(core, state, message) {
 
 // 0.3.0 — the free entries an ask can be answered on: over the wallet's own route (it has room), or by a new channel
 // (it has not: the entry needs its payment address value; a route is not needed)
-const freeWithRoute = (w, f, lim) => (w.entries || []).find((e) => e.state === 'free' && Array.isArray(e.routes) && e.routes.length > 0 && Number(e.last_block) >= f.height + lim.blocksAhead);
-const freeWithValue = (w, f, lim) => (w.entries || []).find((e) => e.state === 'free' && /^[0-9a-f]{64}$/.test(String(e.payment_secret || '')) && Number(e.last_block) >= f.height + lim.blocksAhead);
+// 0.4.2 (D21, store.js): AN ENTRY THAT CAME BACK INTO THE STOCK carries the most any earlier invoice on its hash
+// asked (`most_msat`). `least`: what WILL ARRIVE at the wallet for the invoice now asked for (its amount; for a new
+// channel, its amount less the opening fee). An entry never given before is taken first; one that came back is
+// taken only when `least` is no less than its `most_msat` — the wallet takes a payment on a hash only when at least
+// the most any invoice on it asked has arrived. An ask with no amount of its own is never answered on such an entry.
+const fits = (e, least) => !(e.most_msat > 0) || (Number.isSafeInteger(least) && least >= e.most_msat);
+const pick = (list, least) => list.find((e) => !(e.most_msat > 0)) || list.find((e) => fits(e, least));
+const freeWithRoute = (w, f, lim, least) => pick((w.entries || []).filter((e) => e.state === 'free' && Array.isArray(e.routes) && e.routes.length > 0 && Number(e.last_block) >= f.height + lim.blocksAhead), least);
+const freeWithValue = (w, f, lim, least) => pick((w.entries || []).filter((e) => e.state === 'free' && /^[0-9a-f]{64}$/.test(String(e.payment_secret || '')) && Number(e.last_block) >= f.height + lim.blocksAhead), least);
 
 // 0.3.0 — WHAT MUST BE ASKED OF THE ADAPTER BEFORE `settle`: nothing (`jit: null`), or a promise of a new channel for
 // this ask. A promise is asked for only when `settle` would otherwise refuse for want of room and everything else
@@ -73,7 +80,7 @@ function plan(core, state, ask, f) {
   if (f.room || f.jit_offered !== true || w.jit_on !== true || !Number.isSafeInteger(w.fee_limit_msat)) return none;
   const amount = ask.facts.amount_msat;
   if (!Number.isSafeInteger(amount) || amount <= 0) return none;
-  const entry = freeWithValue(w, f, lim);
+  const entry = freeWithValue(w, f, lim, amount - w.fee_limit_msat);   // 0.4.2: an entry that came back only when the amount less the HIGHEST fee the wallet user allows is still no less than what was asked on it before
   if (!entry) return none;
   return { jit: { payment_hash: entry.hash, payment_secret: entry.payment_secret, amount_msat: amount, fee_limit_msat: w.fee_limit_msat, good_for_secs: lim.jitInvoiceSecs } };
 }
@@ -104,7 +111,7 @@ function settle(core, state, ask, f) {
   if (f.room) {
     // over the wallet's own route. 0.3.0: an entry that came with no route (made while the wallet had no channel)
     // is not one for this — and a new channel is never opened for an amount the wallet has room for
-    entry = freeWithRoute(w, f, lim);
+    entry = freeWithRoute(w, f, lim, ask.facts.amount_msat);
     if (!entry) return refusal('empty');
     routes = entry.routes;
   } else {
@@ -117,6 +124,7 @@ function settle(core, state, ask, f) {
     // the promise is held to the ask: its fee within the wallet user's limit, and its two parts the amount exactly
     if (!Number.isSafeInteger(p.fee_msat) || p.fee_msat < 0 || !Number.isSafeInteger(w.fee_limit_msat) || p.fee_msat > w.fee_limit_msat) return refusal('room', { code: 'jit_fee_above_limit' });
     if (!Number.isSafeInteger(p.size_msat) || p.size_msat <= 0 || p.size_msat + p.fee_msat !== ask.facts.amount_msat || !/^[0-9]{1,20}$/.test(String(p.scid_dec || ''))) return refusal('room', { code: 'jit_bad_promise' });
+    if (!fits(entry, p.size_msat)) return refusal('room', { code: 'jit_entry_asked_more' });   // 0.4.2: what will arrive is less than an earlier invoice on this hash asked
     try {
       routes = [JSON.parse(core.payment_route_for_promise(f.self, String(p.scid_dec), JSON.stringify({ fee_base_msat: 0, fee_ppm: 0, cltv_expiry_delta: lim.jitRelayBlocks, final_blocks: lim.jitFinalBlocks,
         htlc_minimum_msat: Math.max(1, Number(p.min_shard_msat) || 1), htlc_maximum_msat: ask.facts.amount_msat, last_block: f.height + lim.jitBlocksAhead }), f.route_seed))];
@@ -132,8 +140,12 @@ function settle(core, state, ask, f) {
   }
   catch (e) { return refusal('cannot', { code: String(e).split(':')[0] }); }
   if (jit && made.amount_msat !== jit.size_msat + jit.fee_msat) return refusal('room', { code: 'jit_bad_promise' });   // the invoice the core made is for the amount the promise was made for, or it is not given out
+  // 0.4.2 (D21): the invoice AS MADE is held to the same rule once more before the entry is given — what will
+  // arrive for it is no less than any earlier invoice on this hash asked
+  if (!fits(entry, jit ? jit.size_msat : made.amount_msat)) return refusal(jit ? 'room' : 'empty', { code: 'entry_asked_more' });
 
   entry.state = 'given'; entry.request_id = ask.facts.id; entry.given_at = f.now;
+  entry.most_msat = Math.max(Number.isSafeInteger(entry.most_msat) ? entry.most_msat : 0, made.amount_msat);   // 0.4.2: the most any invoice on this hash asked
   w.answered[ask.facts.id] = { invoice: made.invoice, hash: entry.hash, amount_msat: made.amount_msat, until: f.now + life };
   w.asks.push(f.now);
   // 0.3.0: the record the wallet reads before it takes a payment gains the entry's number (a wallet restored from

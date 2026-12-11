@@ -20,7 +20,10 @@ const CAPS = { freeEntries: 30, entriesPerCall: 30, routesPerEntry: 3, issuedKep
   pathKeysPerCall: 6, pathKeysKept: 24, waitingKept: 20, waitingSecs: 7 * 86400, staticLeastLeftSecs: 3600,
   // 0.4.0, the paying side: routes kept for "send it now" to come back by, for payments held at this provider — in
   // all, and for how long (a hold lasts 3 days at most; the adapter says when one has ended)
-  holdsKept: 600, holdSecs: 5 * 86400 };
+  holdsKept: 600, holdSecs: 5 * 86400,
+  // 0.4.2 (D21): an entry given out for an invoice that was never paid comes back into the stock after this long,
+  // and only while its routes have more than this many blocks left
+  backAfterSecs: 7 * 86400, backBlocksLeft: 144 };
 const HEX64 = /^[0-9a-f]{64}$/; const KEY = /^0[23][0-9a-f]{64}$/;
 
 function empty() { return { version: 1, wallets: {}, byPart: {}, byIssuer: {}, next: {} }; }
@@ -40,6 +43,11 @@ function load(file) {
   s.next = (s.next && typeof s.next === 'object' && !Array.isArray(s.next)) ? s.next : {};
   s.holds = (s.holds && typeof s.holds === 'object' && !Array.isArray(s.holds)) ? s.holds : {};   // 0.4.0, the paying side (a file written before it has none)
   for (const k of Object.keys(s.wallets)) for (const e of ((s.wallets[k] && s.wallets[k].entries) || [])) if (Number.isSafeInteger(e.index) && !(s.next[k] > e.index)) s.next[k] = e.index + 1;
+  // 0.4.2 (D21): each entry carries the number of the stock it was handed with (`gen`, see addEntries). In a file
+  // written before 0.4.2 no entry has one. A FREE entry there is of the wallet's stock as it stands (free entries
+  // are taken out whenever the wallet makes its stock again), so it gets that number here. An entry that was
+  // GIVEN before 0.4.2 gets none: which stock it was of is not known, and it never comes back.
+  for (const k of Object.keys(s.wallets)) { const w = s.wallets[k]; if (!w) continue; for (const e of (w.entries || [])) if (e.state === 'free' && !Number.isSafeInteger(e.gen)) e.gen = w.gen || 0; }
   return s;
 }
 
@@ -129,12 +137,17 @@ function addEntries(state, wallet, entries, replace, settings) {
   if (!Array.isArray(entries) || entries.length > CAPS.entriesPerCall) throw new Error('bad_entries: at most ' + CAPS.entriesPerCall + ' at a time');
   const made = entries.map(entryOf); let removed = 0;
   noteSettings(w, settings);   // 0.3.0: after every entry was read (a bad one changes nothing), before anything else
-  if (replace === true) { const n0 = w.entries.length; w.entries = w.entries.filter((e) => e.state !== 'free'); removed = n0 - w.entries.length; }
+  // 0.4.2 (D21): `gen` — the number of the wallet's stock. It goes up each time the wallet makes its stock again
+  // (`replace`: its channel or its provider's fee figures changed, so the routes of what was handed before no
+  // longer hold). Every entry carries the number it was handed with; an entry of an earlier stock never comes
+  // back into the stock (giveBack).
+  if (replace === true) { const n0 = w.entries.length; w.entries = w.entries.filter((e) => e.state !== 'free'); removed = n0 - w.entries.length; w.gen = (w.gen || 0) + 1; }
   const held = new Set(w.entries.map((e) => e.hash)); let added = 0;
   for (const e of made) {
     if (e.index !== undefined) noteIndex(state, wallet, e.index);   // noted even when the entry is not taken: its number was handed
     if (held.has(e.hash)) continue;
     if (freeCount(state, wallet) >= CAPS.freeEntries) break;
+    e.gen = w.gen || 0;
     w.entries.push(e); held.add(e.hash); added++;
   }
   return { added, removed, free: freeCount(state, wallet), next_index: nextIndex(state, wallet) };
@@ -145,6 +158,53 @@ function noteIndex(state, wallet, index) { state.next = state.next || {}; if (!(
 function nextIndex(state, wallet) { return (state.next && Number.isSafeInteger(state.next[wallet])) ? state.next[wallet] : 0; }
 function offerOf(state, wallet) { const w = state.wallets[wallet]; return w ? w.offer : null; }
 function issuedFor(state, wallet, hash) { const w = state.wallets[wallet]; return w ? w.issued.filter((i) => i.hash === hash) : []; }
+
+// ── 0.4.2 (D21 — the wallet repository's docs/design/bolt12/step2b-r3.md section 7; the operator's word of
+// 2026-12-09: "build the repair as its own small helper release") ── THE STOCK THAT ASKS CAN EMPTY.
+// Every ask takes one of a wallet's entries, paid or not, and a closed wallet cannot hand more: a printed code that
+// 30 people scan and do not pay stopped working until its wallet was opened. The repair, in three rules:
+//
+//   1. THE WALLET ASKED ABOUT A HASH (noteAsked). A wallet asks the helper for the invoice issued on a hash before
+//      it takes any payment on it (lijox.offer_issued with the hash). So a hash its wallet never asked about was
+//      never paid, and its secret never left the phone. The asking is written into the entry and SAVED before the
+//      wallet is answered. A hash its wallet asked about is never given out, or given out again: an entry that is
+//      free at that moment is taken out of the stock.
+//   2. AN ENTRY COMES BACK (giveBack) when it was given 7 days ago or more, its wallet never asked about its hash,
+//      it is of the wallet's stock as it stands (`gen`), and its routes have more than 144 blocks left. Never more
+//      than the stock's cap of free entries.
+//   3. WHAT IS GIVEN ON IT AGAIN (answerer.js) is an invoice for no less than any earlier invoice on that hash
+//      asked (`most_msat`): the wallet takes a payment on a hash only when at least the MOST any invoice on it
+//      asked has arrived, so an invoice for less could not be paid — and a payer could otherwise ask for a large
+//      invoice, never pay it, and a week on pay a small one on the same hash and hold the secret as a proof for
+//      the large one. The earlier invoice's record stays in the list the wallet reads.
+// What remains: a payer who pays an invoice that ran out a week ago in the one hour a new invoice on its hash is
+// good for. And: THE FILE MUST NEVER BE PUT BACK FROM AN EARLIER COPY — the askings written since would be gone.
+function noteAsked(state, wallet, hash, now) {
+  const w = state.wallets[wallet]; if (!w) return false;
+  const e = (w.entries || []).find((x) => x.hash === String(hash || '').toLowerCase()); if (!e) return false;
+  let changed = false;
+  if (!e.asked_at) { e.asked_at = now; changed = true; }
+  if (e.state === 'free') { e.state = 'given'; if (!Number.isSafeInteger(e.given_at)) e.given_at = now; changed = true; }   // out of the stock: it is not handed (again)
+  return changed;
+}
+// → { <wallet>: how many of its entries came back }. `height`: the block number now.
+function giveBack(state, height, now) {
+  const out = {};
+  if (!Number.isSafeInteger(height) || height <= 0) return out;
+  for (const k of Object.keys(state.wallets)) {
+    const w = state.wallets[k]; if (!w) continue; const gen = w.gen || 0; let free = freeCount(state, k); let n = 0;
+    for (const e of (w.entries || [])) {
+      if (free >= CAPS.freeEntries) break;
+      if (e.state !== 'given' || e.asked_at) continue;
+      if (!Number.isSafeInteger(e.gen) || e.gen !== gen) continue;
+      if (!Number.isSafeInteger(e.given_at) || now - e.given_at < CAPS.backAfterSecs) continue;
+      if (!(Number(e.last_block) > height + CAPS.backBlocksLeft)) continue;
+      e.state = 'free'; e.back_at = now; delete e.request_id; n++; free++;
+    }
+    if (n) out[k] = n;
+  }
+  return out;
+}
 
 // Entries whose route has run out, or that were given long ago, are taken out of the file (their hashes are never
 // used again either way: the wallet makes new ones).
@@ -252,5 +312,6 @@ function dropOffer(state, wallet) {
 }
 
 module.exports = { empty, load, save, putOffer, addEntries, freeCount, prune, issuedSince, issuedFor, dropOffer, nextIndex, offerOf, settingsOf, CAPS,
+  noteAsked, giveBack,
   putStatic, staticOf, walletOfPathKey, addWaiting, waitingOf, dropWaiting, walletsWaiting,
   addWaitingLocal, addHold, holdOfPathKey, dropHoldsOf, holdsToGo, asyncNumbers };

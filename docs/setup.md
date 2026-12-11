@@ -132,7 +132,13 @@ adapter, both on the box. Its rights on LND are two: read onion messages, send o
 
 **What the helper keeps:** one file, `data/offers.json` (each wallet's offer, its stock of entries, the invoices
 issued, static invoices, routes kept for "send it now"), and `data/secret`. No wallet's secret is ever in it: a
-payment's secret stays on the wallet's phone. Keep a copy of `data/` when you update.
+payment's secret stays on the wallet's phone.
+
+**Never put `data/offers.json` back from an earlier copy.** The file says which payment hashes were given out and
+which of them their wallet asked about. In an earlier copy, hashes that were paid since look unused, and the helper
+would give one out a second time; a payment hash is never used twice. If the file is lost or damaged, start the
+helper with no file: each wallet hands its offer and a new stock over by itself the next time it opens. The helper
+keeps the file before its last write beside it as `offers.json.bak`; that one is for reading, not for putting back.
 
 **To turn it off:** stop the service. The registry record loses `offers` within a minute; wallets' offers are no
 longer answered; nothing that was paid is affected.
